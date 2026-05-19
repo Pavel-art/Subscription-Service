@@ -13,6 +13,6 @@ type ISubService interface {
 	Update(ctx context.Context, id uuid.UUID, req dto.UpdateSubscriptionRequest) (*models.Subscription, error)
 	Delete(ctx context.Context, id uuid.UUID) error
 	GetById(ctx context.Context, id uuid.UUID) (*models.Subscription, error)
-	GetAll(ctx context.Context, page, pageSize int64) (dto.GetAllResponse, error)
+	GetAll(ctx context.Context, req dto.ListSubscriptionsQuery) (dto.GetAllResponse, error)
 	CalculateTotalCost(ctx context.Context, req dto.CostCalculationQueryRequest) (int64, error)
 }

@@ -2,6 +2,7 @@ package persistence
 
 import (
 	"SubscriptionService/internal/core/core_interfaces"
+	"SubscriptionService/internal/core/cost"
 	"SubscriptionService/internal/core/models"
 	"SubscriptionService/internal/core/ports/filters"
 	"context"
@@ -26,7 +27,6 @@ func NewSubRepository(db *pgxpool.Pool) *SubRepository {
 	return &SubRepository{db: db}
 }
 
-// Таблица
 const tableName = "subscriptions"
 
 var psql = squirrel.StatementBuilder.PlaceholderFormat(squirrel.Dollar)
@@ -127,12 +127,32 @@ func (s *SubRepository) GetById(ctx context.Context, id uuid.UUID) (*models.Subs
 	return &sub, nil
 }
 
+func (s *SubRepository) applyListFilters(q squirrel.SelectBuilder, filter *filters.ListFilter) squirrel.SelectBuilder {
+	if filter == nil {
+		return q
+	}
+	if filter.UserID != nil {
+		q = q.Where(squirrel.Eq{"user_id": *filter.UserID})
+	}
+	if filter.ServiceName != nil && *filter.ServiceName != "" {
+		q = q.Where(squirrel.Eq{"service_name": *filter.ServiceName})
+	}
+	return q
+}
+
 // GetAll --- GET ALL ---
-func (s *SubRepository) GetAll(ctx context.Context, page, pageSize int64) ([]*models.Subscription, int64, int64, error) {
+func (s *SubRepository) GetAll(ctx context.Context, filter *filters.ListFilter) ([]*models.Subscription, int64, int64, error) {
+	page := filter.Page
+	pageSize := filter.PageSize
+	if page < 1 {
+		page = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
 	offset := (page - 1) * pageSize
 
-	// Общее количество
-	countQuery := psql.Select("COUNT(*)").From(tableName)
+	countQuery := s.applyListFilters(psql.Select("COUNT(*)").From(tableName), filter)
 	countSQL, countArgs, err := countQuery.ToSql()
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("build count query: %w", err)
@@ -146,9 +166,11 @@ func (s *SubRepository) GetAll(ctx context.Context, page, pageSize int64) ([]*mo
 
 	totalPages := int64(math.Ceil(float64(totalCount) / float64(pageSize)))
 
-	query := psql.Select("id", "service_name", "price", "user_id", "start_date", "end_date", "created_at", "updated_at").
-		From(tableName).
-		OrderBy("created_at DESC").
+	query := s.applyListFilters(
+		psql.Select("id", "service_name", "price", "user_id", "start_date", "end_date", "created_at", "updated_at").
+			From(tableName),
+		filter,
+	).OrderBy("created_at DESC").
 		Limit(uint64(pageSize)).
 		Offset(uint64(offset))
 
@@ -177,21 +199,30 @@ func (s *SubRepository) GetAll(ctx context.Context, page, pageSize int64) ([]*mo
 	return subs, totalCount, totalPages, nil
 }
 
-// SumSubscriptionsCost --- SUM (Filter) ---
+// SumSubscriptionsCost считает суммарную стоимость: price (за месяц) × месяцы пересечения с [from, to].
 func (s *SubRepository) SumSubscriptionsCost(ctx context.Context, filter *filters.SubFilter) (int64, error) {
-	query := psql.Select("COALESCE(SUM(price), 0)").From(tableName)
+	query := psql.Select(
+		"id", "service_name", "price", "user_id", "start_date", "end_date",
+	).From(tableName)
 
 	if filter.UserID != nil {
 		query = query.Where(squirrel.Eq{"user_id": *filter.UserID})
 	}
+	if filter.SubscriptionID != nil {
+		query = query.Where(squirrel.Eq{"id": *filter.SubscriptionID})
+	}
 	if filter.ServiceName != nil && *filter.ServiceName != "" {
 		query = query.Where(squirrel.Eq{"service_name": *filter.ServiceName})
 	}
-	if filter.From != nil && !filter.From.IsZero() {
-		query = query.Where(squirrel.GtOrEq{"start_date": *filter.From})
-	}
+	// Предфильтр: подписка может пересечься с периодом [from, to]
 	if filter.To != nil && !filter.To.IsZero() {
-		query = query.Where(squirrel.LtOrEq{"end_date": *filter.To})
+		query = query.Where(squirrel.LtOrEq{"start_date": *filter.To})
+	}
+	if filter.From != nil && !filter.From.IsZero() {
+		query = query.Where(squirrel.Or{
+			squirrel.Expr("end_date IS NULL"),
+			squirrel.GtOrEq{"end_date": *filter.From},
+		})
 	}
 
 	sqlStr, args, err := query.ToSql()
@@ -199,10 +230,26 @@ func (s *SubRepository) SumSubscriptionsCost(ctx context.Context, filter *filter
 		return 0, fmt.Errorf("build sum query: %w", err)
 	}
 
-	var total int64
-	err = s.db.QueryRow(ctx, sqlStr, args...).Scan(&total)
+	rows, err := s.db.Query(ctx, sqlStr, args...)
 	if err != nil {
 		return 0, fmt.Errorf("execute sum query: %w", err)
 	}
+	defer rows.Close()
+
+	var total int64
+	for rows.Next() {
+		var sub models.Subscription
+		if err := rows.Scan(
+			&sub.Id, &sub.ServiceName, &sub.Price, &sub.UserId,
+			&sub.StartDate, &sub.EndDate,
+		); err != nil {
+			return 0, fmt.Errorf("scan subscription: %w", err)
+		}
+		total += cost.SubscriptionTotalCost(sub.Price, sub.StartDate, sub.EndDate, filter.From, filter.To)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("iterate subscriptions: %w", err)
+	}
+
 	return total, nil
 }

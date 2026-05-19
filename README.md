@@ -1,66 +1,98 @@
 # Subscription Service
 
-Сервис для управления подписками пользователей с возможностью CRUD-операций и расчета суммарной стоимости подписок.
+REST API для агрегации данных об онлайн-подписках пользователей: CRUDL, расчёт суммарной стоимости за период.
 
-## 📌 О проекте
+## Возможности
 
-REST API сервис для агрегации данных о подписках пользователей с возможностью:
-- Создания, чтения, обновления и удаления подписок
-- Фильтрации подписок по пользователям и сервисам
-- Расчета суммарной стоимости подписок за период
+- CRUDL операции над подписками
+- Фильтрация списка по `user_id` и `service_name`
+- Расчёт стоимости: `price` (руб/мес) × число месяцев пересечения с периодом `from`–`to`
+- PostgreSQL, миграции, логирование, Swagger, Docker Compose
 
-## 🛠 Технологии
+## Стек
 
-- **Язык**: Go 1.24
-- **Фреймворк**: Gin
-- **База данных**: PostgreSQL
-- **Документация**: Swagger
-- **Логирование**: Zap
-- **Конфигурация**: .env файлы
-- **Запуск**: Docker Compose
+- Go 1.25
+- Gin
+- PostgreSQL (pgx)
+- Zerolog
+- Конфигурация: `.env`
 
-## 📦 Установка и запуск
+## Быстрый старт (Docker)
 
-1. Клонируйте репозиторий:
-```bash
-git clone https://github.com/yourusername/subscription-service.git
-cd subscription-service
-```
-
-2. Настройте окружение:
 ```bash
 cp .env.example .env
-# Отредактируйте .env файл под ваши настройки
+docker compose up --build
 ```
 
-3. Запустите сервис с помощью Docker:
+Сервис: **http://localhost:8081**  
+Swagger UI: **http://localhost:8081/swagger**  
+OpenAPI: **http://localhost:8081/openapi.json**  
+Health: **http://localhost:8081/health**
+
+Локальный запуск (без Docker): порт **8082** (см. `.env`), нужен Postgres на `localhost:5432`.
+
+## API
+
+| Метод | Путь | Описание |
+|-------|------|----------|
+| POST | `/api/v1/subscriptions` | Создать подписку |
+| GET | `/api/v1/subscriptions` | Список (пагинация, фильтры) |
+| GET | `/api/v1/subscriptions/{id}` | Получить по ID |
+| PUT | `/api/v1/subscriptions/{id}` | Обновить |
+| DELETE | `/api/v1/subscriptions/{id}` | Удалить |
+| GET | `/api/v1/subscriptions/cost` | Суммарная стоимость за период |
+
+### Формат дат
+
+Даты подписки и периода расчёта — **месяц и год** в формате **`MM-YYYY`** (например `07-2025`).
+
+Пример создания (как в ТЗ):
+
+```json
+{
+  "service_name": "Yandex Plus",
+  "price": 400,
+  "user_id": "60601fee-2bf1-4721-ae6f-7636e79a0cba",
+  "start_date": "07-2025"
+}
+```
+
+Опционально `end_date`: `"12-2025"`.
+
+Расчёт стоимости:
+
+```http
+GET /api/v1/subscriptions/cost?user_id=<uuid>&service_name=Yandex%20Plus&from=01-2025&to=12-2025
+```
+
+Параметры `user_id`, `service_name`, `from`, `to`, `subscription_id` — опциональны.
+
+## Конфигурация (`.env`)
+
+| Переменная | Описание | Пример |
+|------------|----------|--------|
+| `DB_URL` | PostgreSQL | `postgres://app:app@localhost:5432/subscriptions?sslmode=disable` |
+| `HTTP_PORT` | Порт HTTP | `8082` (локально) / `8081` (Docker) |
+| `LOG_LEVEL` | Уровень zerolog | `0` |
+| `LOG_FORMAT` | `json` или `console` | `json` |
+| `GIN_MODE` | Режим Gin | `release` |
+
+## Миграции
+
+При старте приложения миграции из `migrations/` применяются автоматически.
+
+Вручную:
+
 ```bash
-docker-compose up -d
+migrate -path migrations -database "postgres://app:app@localhost:5432/subscriptions?sslmode=disable" up
 ```
 
-Сервис будет доступен по адресу: `http://localhost:8080`
+## Тесты
 
-## 📚 API Документация
+```bash
+go test ./... -count=1
+```
 
-После запуска сервиса документация Swagger будет доступна по адресу:
-`http://localhost:8080/swagger/index.html`
+## Лицензия
 
-## 🚀 Основные endpoints
-
-- `POST /api/v1/subscriptions` - Создание подписки
-- `GET /api/v1/subscriptions` - Получение списка подписок
-- `GET /api/v1/subscriptions/:id` - Получение подписки по ID
-- `PUT /api/v1/subscriptions/:id` - Обновление подписки
-- `DELETE /api/v1/subscriptions/:id` - Удаление подписки
-- `GET /api/v1/subscriptions/cost` - Расчет стоимости подписок
-
-## ⚙️ Конфигурация
-
-Основные настройки в `.env` файле:
-- `PORT` - Порт сервиса
-- `DB_URL` - URL подключения к PostgreSQL
-- `LOG_LEVEL` - Уровень логирования
-
-## 📜 Лицензия
-
-MIT License
+MIT

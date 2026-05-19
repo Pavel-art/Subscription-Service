@@ -12,7 +12,10 @@ func NewPGXPool(ctx context.Context, connString string, logger *zerolog.Logger) 
 
 	config, err := pgxpool.ParseConfig(connString)
 	if err != nil {
-		logger.Error().Err(err).Msg("Ошибка парсинга строки подключения")
+		logger.
+			Error().
+			Err(err).
+			Msg("Ошибка парсинга строки подключения")
 		return nil, err
 	}
 

@@ -3,8 +3,10 @@ package main
 import (
 	"SubscriptionService/configs"
 	"SubscriptionService/internal/api"
+	"SubscriptionService/internal/api/middleware"
 	"SubscriptionService/internal/application/services"
 	"SubscriptionService/internal/persistence"
+	"SubscriptionService/pkg/closer"
 	"SubscriptionService/pkg/db"
 	"SubscriptionService/pkg/logger"
 	"SubscriptionService/pkg/migrate"
@@ -20,21 +22,20 @@ import (
 
 	"github.com/gin-gonic/gin"
 	zerologgin "github.com/go-mods/zerolog-gin"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func main() {
 	ctx := context.Background()
 
-	// --- init configs ---
 	configs.Init()
 	dbConfig := configs.NewDataBaseConfig()
 	logConfig := configs.NewLogConfig()
 	serverConfig := configs.NewServerConfig()
 
-	// --- init logger ---
 	customLogger := logger.NewLogger(logConfig)
+	shutdown := closer.New(customLogger)
 
-	// --- init gin app ---
 	gin.SetMode(gin.ReleaseMode)
 	app := gin.New()
 	app.Use(zerologgin.LoggerWithOptions(&zerologgin.Options{
@@ -42,30 +43,25 @@ func main() {
 		Logger: customLogger,
 	}))
 	app.Use(gin.Recovery())
+	app.Use(middleware.CORS())
+	app.Use(middleware.RateLimit(50, 100))
 
-	// --- run migrations ---
 	if err := migrate.Up(dbConfig.Url, customLogger); err != nil {
 		customLogger.Warn().Err(err).Msg("migrations failed (continuing anyway, tables may already exist)")
 	}
 
-	// --- init database pool ---
 	pool, err := db.NewPGXPool(ctx, dbConfig.Url, customLogger)
 	if err != nil {
 		log.Fatalf("failed to create db pool: %v", err)
 	}
-	defer pool.Close()
+	registerPoolCloser(shutdown, pool)
 
-	// --- init repository ---
 	subRepo := persistence.NewSubRepository(pool)
-
-	// --- init service ---
 	subService := services.NewSubService(subRepo, customLogger)
 
-	// --- init handlers ---
 	api.NewHandler(app, subService, customLogger)
 	api.RegisterSwagger(app)
 
-	// --- run server ---
 	addr := serverConfig.Port
 	if addr == "" {
 		addr = "8081"
@@ -78,29 +74,39 @@ func main() {
 		Addr:    addr,
 		Handler: app,
 	}
+	registerHTTPServerCloser(shutdown, server)
 
-	customLogger.Info().Msgf("Starting server on %s", addr)
+	customLogger.Info().Str("addr", addr).Msg("server starting")
 
-	// Запускаем сервер в отдельной горутине
 	go func() {
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			customLogger.Fatal().Err(err).Msg("failed to run server")
+			customLogger.Fatal().Err(err).Msg("server listen failed")
 		}
 	}()
 
-	// Ожидаем сигналов завершения
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	<-quit
+	sig := <-quit
 
-	customLogger.Info().Msg("Shutting down server...")
+	customLogger.Info().Str("signal", sig.String()).Msg("shutdown signal received")
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		customLogger.Error().Err(err).Msg("Server forced to shutdown")
-	} else {
-		customLogger.Info().Msg("Server exited gracefully")
+	if err := shutdown.Close(shutdownCtx); err != nil {
+		os.Exit(1)
 	}
+}
+
+func registerPoolCloser(c *closer.Closer, pool *pgxpool.Pool) {
+	c.Add("postgresql pool", func(ctx context.Context) error {
+		pool.Close()
+		return nil
+	})
+}
+
+func registerHTTPServerCloser(c *closer.Closer, server *http.Server) {
+	c.Add("http server", func(ctx context.Context) error {
+		return server.Shutdown(ctx)
+	})
 }

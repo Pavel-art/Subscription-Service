@@ -1,6 +1,7 @@
 package migrate
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 
@@ -28,13 +29,18 @@ func Up(dbURL string, logger *zerolog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("create migrator: %w", err)
 	}
-	defer m.Close()
+	defer func(m *migrate.Migrate) {
+		var err, _ = m.Close()
+		if err != nil {
 
-	if err := m.Up(); err != nil && err != migrate.ErrNoChange {
+		}
+	}(m)
+
+	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
 		return fmt.Errorf("migrate up: %w", err)
 	}
 
-	if err == migrate.ErrNoChange {
+	if errors.Is(migrate.ErrNoChange, err) {
 		logger.Debug().Msg("migrations: no new migrations to apply")
 	} else {
 		logger.Info().Msg("migrations: applied successfully")

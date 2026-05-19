@@ -34,12 +34,18 @@ func (s *SubService) Create(ctx context.Context, req dto.CreateSubscriptionReque
 		Str("userId", req.UserID.String()).
 		Msg("Creating subscription")
 
+	var endTime *time.Time
+	if req.EndDate != nil && !req.EndDate.IsZero() {
+		e := req.EndDate.EndTime()
+		endTime = &e
+	}
+
 	sub, err := models.NewSubscription(
 		req.ServiceName,
 		req.Price,
 		req.UserID,
-		req.StartDate,
-		req.EndDate,
+		req.StartDate.Time(),
+		endTime,
 	)
 
 	if err != nil {
@@ -178,41 +184,54 @@ func (s *SubService) GetById(ctx context.Context, id uuid.UUID) (*models.Subscri
 	return subscription, nil
 }
 
-func (s *SubService) GetAll(ctx context.Context, page, pageSize int64) (dto.GetAllResponse, error) {
+func (s *SubService) GetAll(ctx context.Context, req dto.ListSubscriptionsQuery) (dto.GetAllResponse, error) {
 	s.logger.Debug().
-		Int64("page", page).
-		Int64("pageSize", pageSize).
+		Int64("page", req.Page).
+		Int64("pageSize", req.PageSize).
 		Msg("Getting all subscriptions")
 
-	subscriptions, totalCount, totalPages, err := s.repo.GetAll(ctx, page, pageSize)
+	listFilter := &filters.ListFilter{
+		Page:     req.Page,
+		PageSize: req.PageSize,
+	}
+	if req.UserID != "" {
+		uid, err := dto.ParseOptionalUUID(req.UserID)
+		if err != nil {
+			return dto.GetAllResponse{}, err
+		}
+		listFilter.UserID = uid
+	}
+	if req.ServiceName != "" {
+		listFilter.ServiceName = &req.ServiceName
+	}
+
+	subscriptions, totalCount, totalPages, err := s.repo.GetAll(ctx, listFilter)
 	if err != nil {
 		s.logger.Error().
 			Err(err).
-			Int64("page", page).
-			Int64("pageSize", pageSize).
+			Int64("page", req.Page).
+			Int64("pageSize", req.PageSize).
 			Msg("Failed to fetch subscriptions from repository")
 		return dto.GetAllResponse{}, fmt.Errorf("failed to get subscriptions: %w", err)
 	}
 
 	s.logger.Info().
-		Int64("page", page).
-		Int64("pageSize", pageSize).
+		Int64("page", req.Page).
+		Int64("pageSize", req.PageSize).
 		Int64("totalCount", totalCount).
 		Int64("totalPages", totalPages).
 		Int("subscriptionsCount", len(subscriptions)).
 		Msg("Subscriptions retrieved successfully")
 
-	response := dto.GetAllResponse{
+	return dto.GetAllResponse{
 		Data: subscriptions,
 		Pagination: &dto.PaginationInfo{
-			Page:       page,
-			PageSize:   pageSize,
+			Page:       req.Page,
+			PageSize:   req.PageSize,
 			TotalCount: totalCount,
 			TotalPages: totalPages,
 		},
-	}
-
-	return response, nil
+	}, nil
 }
 
 func (s *SubService) CalculateTotalCost(ctx context.Context, req dto.CostCalculationQueryRequest) (int64, error) {
@@ -220,9 +239,14 @@ func (s *SubService) CalculateTotalCost(ctx context.Context, req dto.CostCalcula
 		Interface("filters", req).
 		Msg("Calculating total cost")
 
-	var userID *uuid.UUID
-	if req.UserID != uuid.Nil {
-		userID = &req.UserID
+	userID, err := dto.ParseOptionalUUID(req.UserID)
+	if err != nil {
+		return 0, err
+	}
+
+	subscriptionID, err := dto.ParseOptionalUUID(req.SubscriptionID)
+	if err != nil {
+		return 0, err
 	}
 
 	var serviceName *string
@@ -230,21 +254,22 @@ func (s *SubService) CalculateTotalCost(ctx context.Context, req dto.CostCalcula
 		serviceName = &req.ServiceName
 	}
 
-	var from *time.Time
-	if !req.From.IsZero() {
-		from = &req.From
+	from, err := dto.ParseOptionalMonthYearStart(req.From)
+	if err != nil {
+		return 0, err
 	}
 
-	var to *time.Time
-	if !req.To.IsZero() {
-		to = &req.To
+	to, err := dto.ParseOptionalMonthYearEnd(req.To)
+	if err != nil {
+		return 0, err
 	}
 
 	filter := &filters.SubFilter{
-		UserID:      userID,
-		ServiceName: serviceName,
-		From:        from,
-		To:          to,
+		UserID:         userID,
+		SubscriptionID: subscriptionID,
+		ServiceName:    serviceName,
+		From:           from,
+		To:             to,
 	}
 
 	total, err := s.repo.SumSubscriptionsCost(ctx, filter)
@@ -282,14 +307,15 @@ func (s *SubService) applyPartialUpdate(existing *models.Subscription, request d
 		updated.Price = existing.Price
 	}
 
-	if request.StartDate != nil {
-		updated.StartDate = *request.StartDate
+	if request.StartDate != nil && !request.StartDate.IsZero() {
+		updated.StartDate = request.StartDate.Time()
 	} else {
 		updated.StartDate = existing.StartDate
 	}
 
-	if request.EndDate != nil {
-		updated.EndDate = request.EndDate
+	if request.EndDate != nil && !request.EndDate.IsZero() {
+		e := request.EndDate.EndTime()
+		updated.EndDate = &e
 	} else {
 		updated.EndDate = existing.EndDate
 	}

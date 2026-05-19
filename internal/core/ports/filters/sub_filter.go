@@ -7,8 +7,9 @@ import (
 )
 
 type SubFilter struct {
-	UserID      *uuid.UUID
-	ServiceName *string
-	From        *time.Time
-	To          *time.Time
+	UserID         *uuid.UUID
+	SubscriptionID *uuid.UUID
+	ServiceName    *string
+	From           *time.Time
+	To             *time.Time
 }
